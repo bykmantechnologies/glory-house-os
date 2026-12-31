@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: debian:bookworm
+      options: --privileged
     timeout-minutes: 90
 
     steps:
@@ -171,6 +172,12 @@ jobs:
         run: |
           cd /tmp/gloryhouse-build
           lb build
+
+      - name: Show build log tail on failure
+        if: failure()
+        run: |
+          ls -la /tmp/gloryhouse-build
+          tail -n 60 /tmp/gloryhouse-build/build.log 2>/dev/null || true
 
       - name: Rename and verify ISO
         run: |
