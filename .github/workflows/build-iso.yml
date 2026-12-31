@@ -1,1 +1,205 @@
 
+name: Build Glory House OS ISO
+
+on:
+  workflow_dispatch: # Lets you click "Run workflow" manually from your phone
+  push:
+    branches: [ "main" ]
+    paths:
+      - ".github/workflows/build-iso.yml"
+      - "julius/**"
+      - "config/**"
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            live-build \
+            debootstrap \
+            squashfs-tools \
+            xorriso \
+            grub-pc-bin \
+            grub-efi-amd64-bin \
+            mtools \
+            isolinux \
+            syslinux-common
+
+      - name: Free up disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android
+          df -h
+
+      - name: Initialize live-build workspace
+        run: |
+          mkdir -p ~/gloryhouse-build
+          cd ~/gloryhouse-build
+
+          lb config \
+            --mode debian \
+            --distribution bookworm \
+            --architectures amd64 \
+            --linux-flavours amd64 \
+            --archive-areas "main contrib non-free non-free-firmware" \
+            --binary-images iso-hybrid \
+            --bootloaders "syslinux,grub-efi" \
+            --iso-application "Glory House OS" \
+            --iso-publisher "Glory House OS - Ghana" \
+            --iso-volume "GLORYHOUSE_0_1" \
+            --memtest none \
+            --apt-recommends false \
+            --security true \
+            --updates true
+
+      - name: Define XFCE and core packages
+        run: |
+          mkdir -p ~/gloryhouse-build/config/package-lists
+          cat << 'EOF' > ~/gloryhouse-build/config/package-lists/gloryhouse.list.chroot
+          # Boot & Live System
+          live-boot
+          live-config
+          live-config-systemd
+          systemd-sysv
+          network-manager
+          sudo
+          curl
+          wget
+          nano
+
+          # Lightweight XFCE Desktop + Login Manager
+          xorg
+          xfce4
+          xfce4-terminal
+          lightdm
+          lightdm-gtk-greeter
+          dbus-x11
+          pulseaudio
+
+          # Core Apps & Python for Julius
+          python3
+          python3-pip
+          python3-requests
+          firefox-esr
+          thunar
+          EOF
+
+      - name: Add Glory House branding and Ghanaian defaults
+        run: |
+          cd ~/gloryhouse-build
+          mkdir -p config/includes.chroot/etc
+          mkdir -p config/includes.chroot/etc/default
+          mkdir -p config/includes.chroot/opt/julius
+          mkdir -p config/includes.chroot/usr/local/bin
+          mkdir -p config/includes.chroot/etc/xdg/autostart
+
+          # 1. OS Identity (/etc/os-release)
+          cat << 'EOF' > config/includes.chroot/etc/os-release
+          PRETTY_NAME="Glory House OS 0.1 (Akwaaba)"
+          NAME="Glory House OS"
+          VERSION_ID="0.1"
+          VERSION="0.1 (Akwaaba)"
+          VERSION_CODENAME=bookworm
+          ID=gloryhouse
+          ID_LIKE=debian
+          HOME_URL="https://github.com/"
+          EOF
+
+          # 2. Hostname
+          echo "gloryhouse" > config/includes.chroot/etc/hostname
+
+          # 3. Ghanaian Keyboard Layout (supports ɛ, ɔ, ŋ)
+          cat << 'EOF' > config/includes.chroot/etc/default/keyboard
+          XKBMODEL="pc105"
+          XKBLAYOUT="gh"
+          XKBVARIANT=""
+          XKBOPTIONS=""
+          BACKSPACE="guess"
+          EOF
+
+          # 4. Copy your julius/ folder from repo (or create a starter script)
+          if [ -d "$GITHUB_WORKSPACE/julius" ]; then
+            cp -r "$GITHUB_WORKSPACE/julius/"* config/includes.chroot/opt/julius/
+          fi
+
+          if [ ! -f config/includes.chroot/opt/julius/julius.py ]; then
+            cat << 'EOF' > config/includes.chroot/opt/julius/julius.py
+          #!/usr/bin/env python3
+          import subprocess
+          import sys
+
+          print("====================================")
+          print("  Akwaaba! I am Julius.")
+          print("  Glory House OS 0.1 Assistant")
+          print("====================================")
+          print("Type 'help', 'storage', 'memory', 'date', or 'exit'.\n")
+
+          while True:
+              try:
+                  cmd = input("You: ").strip().lower()
+              except (EOFError, KeyboardInterrupt):
+                  break
+
+              if cmd in ("exit", "quit"):
+                  print("Julius: Bye for now!")
+                  break
+              elif cmd == "help":
+                  print("Julius: Commands -> storage, memory, date, exit")
+              elif cmd == "storage":
+                  print(subprocess.getoutput("df -h /"))
+              elif cmd == "memory":
+                  print(subprocess.getoutput("free -h"))
+              elif cmd == "date":
+                  print(subprocess.getoutput("date"))
+              else:
+                  print("Julius: Start llama-server on port 8080 to enable full AI chat.")
+          EOF
+            chmod +x config/includes.chroot/opt/julius/julius.py
+          fi
+
+          # 5. Terminal launcher command: just type `julius`
+          cat << 'EOF' > config/includes.chroot/usr/local/bin/julius
+          #!/bin/bash
+          exec python3 /opt/julius/julius.py "$@"
+          EOF
+          chmod +x config/includes.chroot/usr/local/bin/julius
+
+          # 6. Auto-launch Julius terminal window on XFCE login
+          cat << 'EOF' > config/includes.chroot/etc/xdg/autostart/julius.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=Julius AI
+          Comment=Glory House OS Assistant
+          Exec=xfce4-terminal --title="Julius AI - Glory House OS" -e julius
+          Terminal=false
+          X-XFCE-Autostart-enabled=true
+          EOF
+
+      - name: Build the bootable ISO
+        run: |
+          cd ~/gloryhouse-build
+          sudo lb build
+
+      - name: Rename and verify ISO
+        run: |
+          cd ~/gloryhouse-build
+          ISO_FILE=$(ls -1 *.iso | head -n 1)
+          mv "$ISO_FILE" gloryhouse-os-0.1.iso
+          sha256sum gloryhouse-os-0.1.iso > gloryhouse-os-0.1.iso.sha256
+          ls -lh gloryhouse-os-0.1.iso
+
+      - name: Upload Glory House OS ISO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gloryhouse-os-0.1-iso
+          path: |
+            ~/gloryhouse-build/gloryhouse-os-0.1.iso
+            ~/gloryhouse-build/gloryhouse-os-0.1.iso.sha256
+          retention-days: 14
